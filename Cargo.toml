@@ -2,7 +2,7 @@
 # The library placeholder must not overwrite the viewer executable in workspace builds.
 autobins = false
 name = "feather-charts"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 description = "Native financial charts for Iced, ported from TradingView Lightweight Charts"
 license = "Apache-2.0"

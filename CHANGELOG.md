@@ -1,5 +1,16 @@
 # Changelog
 
+## feather-charts 0.2.1 — 2026-12-01
+
+### Fixed
+
+- Preserve the horizontal drag anchor when new candles arrive while browsing
+  history, including when the pointer has dragged past the scroll limit.
+- Recalculate the visible range after bar spacing changes so scrolling and
+  zooming use the current range.
+- The vendored software renderer preserves nested canvas clips when combining
+  pane frames. See the README for how to use the renderer patch in an application.
+
 ## feather-charts 0.2.0 — 2026-10-31
 
 ### Added

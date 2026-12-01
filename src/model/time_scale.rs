@@ -542,6 +542,7 @@ where
         }
         let old = self.bar_spacing;
         self.bar_spacing = value;
+        self.visible_range_invalidated = true;
         self.correct_bar_spacing();
         if self.options.right_offset_pixels.is_some() {
             self.right_offset *= old / self.bar_spacing;
@@ -1246,6 +1247,71 @@ mod tests {
         let marks = s.marks(TimeScaleLayoutContext { font_size: 12.0 }).unwrap();
         assert!(marks.iter().all(|mark| mark.coordinate.is_finite()));
     }
+    #[test]
+    fn spacing_changes_refresh_cached_ranges_and_notify_observers() {
+        let mut s = TimeScale::new(
+            HorzScaleBehaviorTime::default(),
+            HorzScaleOptions {
+                bar_spacing: 10.0,
+                ..Default::default()
+            },
+            LocalizationOptions::new("en-US", "dd MMM 'yy"),
+        );
+        s.update(TimeScaleUpdate {
+            points: points(),
+            first_changed_point_index: 0,
+        });
+        s.set_width(100.0);
+        s.set_base_index(Some(TimePointIndex::new(9.0)));
+        let old = s.visible_logical_range().unwrap();
+        let count = Rc::new(Cell::new(0));
+        let observed = Rc::clone(&count);
+        let _subscription = s.observe_ranges(move |change| {
+            if matches!(change, VisibleRangeChange::Logical(_)) {
+                observed.set(observed.get() + 1);
+            }
+        });
+        s.set_bar_spacing(20.0);
+        let updated = s.visible_logical_range().unwrap();
+        assert_ne!(old, updated);
+        assert_eq!(updated.left().value(), 5.0);
+        assert_eq!(updated.right().value(), old.right().value());
+        assert_eq!(count.get(), 1);
+    }
+    #[test]
+    fn data_base_reanchors_an_overscrolled_pan_at_the_final_left_limit() {
+        let mut scale = TimeScale::new(
+            HorzScaleBehaviorTime::default(),
+            HorzScaleOptions {
+                bar_spacing: 10.0,
+                ..Default::default()
+            },
+            LocalizationOptions::new("en-US", "dd MMM 'yy"),
+        );
+        scale.update(TimeScaleUpdate {
+            points: points(),
+            first_changed_point_index: 0,
+        });
+        scale.set_width(100.0);
+        scale.set_base_index(Some(TimePointIndex::new(8.0)));
+        scale.set_right_offset(-1000.0);
+        let old_limit = scale.right_offset();
+        scale.start_scroll(Coordinate::new(50.0));
+        scale.scroll_to(Coordinate::new(100.0));
+        assert_eq!(scale.right_offset(), old_limit);
+        scale.set_data_base(Some(TimePointIndex::new(9.0)), old_limit - 1.0, true);
+        assert_eq!(scale.right_offset(), old_limit - 1.0);
+        scale.scroll_to(Coordinate::new(100.0));
+        assert_eq!(scale.right_offset(), old_limit - 1.0);
+        scale.scroll_to(Coordinate::new(99.0));
+        assert!((scale.right_offset() - (old_limit - 0.9)).abs() < 1e-9);
+        scale.end_scroll();
+        scale.set_data_base(Some(TimePointIndex::new(9.0)), 1.0, false);
+        assert_eq!(scale.right_offset(), 1.0);
+        scale.scroll_to(Coordinate::new(100.0));
+        assert_eq!(scale.right_offset(), 1.0);
+    }
+
     #[test]
     fn emits_effects_and_clamps_spacing() {
         let mut s = TimeScale::new(
