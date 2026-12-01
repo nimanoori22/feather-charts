@@ -62,6 +62,7 @@ where
     time_marks_font_size: Option<f64>,
     scale_start: Option<Coordinate>,
     scroll_start: Option<Coordinate>,
+    scroll_pointer: Option<Coordinate>,
     transition_start: Option<TransitionState>,
     indices_with_data: BTreeSet<usize>,
     indices_with_data_version: u64,
@@ -127,6 +128,7 @@ where
             time_marks_font_size: None,
             scale_start: None,
             scroll_start: None,
+            scroll_pointer: None,
             transition_start: None,
             indices_with_data: BTreeSet::new(),
             indices_with_data_version: 0,
@@ -482,6 +484,27 @@ where
         self.visible_range_invalidated = true;
         self.correct_offset();
         viewport_changed_effects()
+    }
+    pub(super) fn set_data_base(
+        &mut self,
+        base: Option<TimePointIndex>,
+        requested_offset: f64,
+        compensated: bool,
+    ) {
+        if self.is_numeric() {
+            self.set_base_index(base);
+            return;
+        }
+        self.right_offset = requested_offset;
+        self.set_base_index(base);
+        if (compensated || self.right_offset != requested_offset)
+            && let (Some(pointer), Some(state)) =
+                (self.scroll_pointer, self.transition_start.as_mut())
+        {
+            // The held pointer now refers to the final, clamped viewport.
+            self.scroll_start = Some(pointer);
+            state.right_offset = self.right_offset;
+        }
     }
     pub fn set_width(&mut self, width: f64) -> Vec<TimeScaleEffect> {
         if !width.is_finite() || width < 0.0 || width == self.width {
@@ -991,6 +1014,7 @@ where
             n.start = Some((n.from, n.to));
         }
         self.scroll_start = Some(point);
+        self.scroll_pointer = Some(point);
         self.transition_start = Some(TransitionState {
             bar_spacing: self.bar_spacing,
             right_offset: self.right_offset,
@@ -1000,6 +1024,7 @@ where
         let (Some(start), Some(state)) = (self.scroll_start, self.transition_start) else {
             return vec![];
         };
+        self.scroll_pointer = Some(point);
         if let Some(n) = self.numeric
             && let Some((from, to)) = n.start
         {
@@ -1013,6 +1038,7 @@ where
     }
     pub fn end_scroll(&mut self) {
         self.scroll_start = None;
+        self.scroll_pointer = None;
         self.transition_start = None;
     }
     pub fn scroll_to_real_time(&mut self) -> Vec<TimeScaleEffect> {

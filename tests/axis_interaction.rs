@@ -685,3 +685,53 @@ fn dpr_change_cancels_reset_only_pointer_ownership() {
         }
     }
 }
+
+#[test]
+fn append_during_historical_pan_keeps_the_pointer_anchor() {
+    use feather_charts::{
+        model::time_data::LogicalRange,
+        ui::chart_input::{ChartInteraction, Navigation},
+    };
+    let mut chart = chart();
+    chart.set_logical_range(LogicalRange {
+        from: 30.0.into(),
+        to: 90.0.into(),
+    });
+    prepare(&mut chart);
+    let pan = |chart: &mut Chart, from: Option<f32>, x: f32| {
+        let position = Point::new(x, 100.0);
+        chart
+            .update(ChartMessage::Interaction(ChartInteraction {
+                position: Some(position),
+                navigation: Some(Navigation::Pan {
+                    start: from.map(|x| Point::new(x, 100.0)),
+                    position,
+                }),
+                capture: true,
+            }))
+            .unwrap();
+        prepare(chart);
+    };
+    pan(&mut chart, Some(500.0), 500.0);
+    pan(&mut chart, None, 550.0);
+    let before = chart.visible_logical_range().unwrap();
+    let series = chart.series_ids().next().unwrap();
+    chart
+        .update_data(
+            series,
+            BuiltInSeriesDataItem::Line(LineDataItem::Data(LineData {
+                time: UtcTimestamp::new(251.0).into(),
+                value: 104.0,
+                color: None,
+                custom_values: None,
+            })),
+            false,
+        )
+        .unwrap();
+    prepare(&mut chart);
+    assert_eq!(chart.visible_logical_range().unwrap(), before);
+    pan(&mut chart, None, 550.0);
+    assert_eq!(chart.visible_logical_range().unwrap(), before);
+    pan(&mut chart, None, 551.0);
+    assert!(chart.visible_logical_range().unwrap().from.value() < before.from.value());
+}

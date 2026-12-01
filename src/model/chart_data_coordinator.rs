@@ -123,6 +123,10 @@ where
         }
 
         let old_first = time_scale.index_to_time(TimePointIndex::new(0.0)).cloned();
+        let current_base = time_scale.base_index().unwrap_or_default();
+        let visible = time_scale.visible_strict_range();
+        let mut requested_offset = time_scale.right_offset();
+        let mut compensated = false;
         let replaced_whitespace = update.time_scale.first_changed_point_index.is_none()
             && update.time_scale.append.is_none();
         if let Some(append) = update.time_scale.append {
@@ -138,8 +142,6 @@ where
             });
         }
         let new_first = time_scale.index_to_time(TimePointIndex::new(0.0)).cloned();
-        let current_base = time_scale.base_index().unwrap_or_default();
-        let visible = time_scale.visible_strict_range();
         if let (Some(visible), Some(old_first), Some(new_first)) = (visible, old_first, new_first) {
             let added_to_right = update
                 .time_scale
@@ -159,10 +161,11 @@ where
                 && options.shift_visible_range_on_new_bar;
             if added_to_right && !should_shift {
                 let shift = update.time_scale.base_index.unwrap().value() - current_base.value();
-                time_scale.set_right_offset(time_scale.right_offset() - shift);
+                requested_offset -= shift;
+                compensated = true;
             }
         }
-        time_scale.set_base_index(update.time_scale.base_index);
+        time_scale.set_data_base(update.time_scale.base_index, requested_offset, compensated);
 
         let mut membership_changed = update
             .custom
