@@ -83,6 +83,9 @@ impl<B: ChartBehavior, M: Clone + 'static> Chart<B, M> {
         if !logical.is_finite() || scale.is_empty() {
             return None;
         }
+        if let Some(interval_ms) = scale.fixed_utc_interval_ms() {
+            return scale.numeric_to_coordinate(logical * f64::from(interval_ms) / 1000.0);
+        }
         let x = scale
             .index_to_coordinate(TimePointIndex::new(logical))
             .value();
@@ -93,6 +96,9 @@ impl<B: ChartBehavior, M: Clone + 'static> Chart<B, M> {
         let scale = self.model.time_scale();
         if !x.is_finite() || scale.is_empty() {
             return None;
+        }
+        if let Some(interval_ms) = scale.fixed_utc_interval_ms() {
+            return Some(scale.coordinate_to_numeric(x)? * 1000.0 / f64::from(interval_ms));
         }
         let index = scale.coordinate_to_index(Coordinate::new(x), false).value();
         index.is_finite().then_some(index)
@@ -128,9 +134,12 @@ impl<B: ChartBehavior, M: Clone + 'static> Chart<B, M> {
     pub fn coordinate_to_horizontal(&self, x: f64) -> Option<B::Item> {
         let scale = self.model.time_scale();
         if scale.is_numeric() {
-            return scale
-                .behavior()
-                .numeric_item(scale.coordinate_to_numeric(x)?);
+            let mut value = scale.coordinate_to_numeric(x)?;
+            if let Some(interval_ms) = scale.fixed_utc_interval_ms() {
+                let interval = f64::from(interval_ms) / 1000.0;
+                value = (value / interval).round() * interval;
+            }
+            return scale.behavior().numeric_item(value);
         }
         let index = self.coordinate_to_logical(x)?;
         self.model

@@ -20,7 +20,7 @@ mod custom_series;
 pub use custom_series::{CustomHitData, CustomSeriesEventData, CustomSeriesHandle};
 mod defaults;
 mod markers;
-pub use chart::{Chart, ChartError};
+pub use chart::{Chart, ChartError, SeriesPatch, SeriesPatchError};
 mod attribution_input;
 
 mod interaction;

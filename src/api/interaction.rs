@@ -618,9 +618,18 @@ impl<B: super::ChartBehavior, M: Clone + 'static> Chart<B, M> {
         logical: Option<crate::model::time_data::TimePointIndex>,
         y: Option<f64>,
     ) -> PointerEvent<B::Item, M> {
-        let time = logical
-            .and_then(|index| self.model.time_scale().index_to_original_time(index))
-            .cloned();
+        let (time, logical) = if self.model.time_scale().fixed_utc_interval_ms().is_some() {
+            let time = point.and_then(|point| self.coordinate_to_horizontal(f64::from(point.x)));
+            let logical = time
+                .as_ref()
+                .and_then(|time| self.horizontal_to_index(time, false).ok().flatten());
+            (time, logical)
+        } else {
+            let time = logical
+                .and_then(|index| self.model.time_scale().index_to_original_time(index))
+                .cloned();
+            (time, logical)
+        };
         let mut series_data = Vec::new();
         let custom_series_data = logical
             .map(|index| {

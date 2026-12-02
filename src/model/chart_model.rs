@@ -169,6 +169,11 @@ where
     pub(crate) fn enable_numeric(&mut self) {
         self.time_scale.enable_numeric();
     }
+    pub(crate) fn enable_fixed_utc(&mut self, interval_ms: u32) {
+        self.time_scale.enable_fixed_utc(interval_ms);
+        self.light_update();
+    }
+
     pub(crate) fn set_numeric_range(&mut self, from: f64, to: f64) -> bool {
         if !self.time_scale.set_numeric_range(from, to) {
             return false;
@@ -372,11 +377,25 @@ where
         {
             return;
         }
-        let mut index = self
-            .time_scale
-            .coordinate_to_index(Coordinate::new(origin.point.x), true);
+        let fixed = self.time_scale.fixed_utc_interval_ms().is_some();
+        let mut index = if let Some(interval_ms) = self.time_scale.fixed_utc_interval_ms() {
+            let step = f64::from(interval_ms) / 1000.0;
+            self.time_scale
+                .coordinate_to_numeric(origin.point.x)
+                .and_then(|seconds| {
+                    self.time_scale
+                        .behavior()
+                        .numeric_item((seconds / step).round() * step)
+                })
+                .and_then(|time| self.time_scale.behavior().to_internal(&time).ok())
+                .and_then(|time| self.time_scale.time_to_index(&time, false))
+                .unwrap_or_else(|| TimePointIndex::new(-1.0))
+        } else {
+            self.time_scale
+                .coordinate_to_index(Coordinate::new(origin.point.x), true)
+        };
         let visible = self.time_scale.visible_strict_range();
-        if let Some(range) = &visible {
+        if !fixed && let Some(range) = &visible {
             index = TimePointIndex::new(
                 index
                     .value()
@@ -384,7 +403,7 @@ where
                     .min(range.right().value()),
             );
         }
-        if self.crosshair.options.do_not_snap_to_hidden_series_indices {
+        if !fixed && self.crosshair.options.do_not_snap_to_hidden_series_indices {
             use crate::model::plot_list::MismatchDirection;
             let mut left: Option<TimePointIndex> = None;
             let mut right: Option<TimePointIndex> = None;
@@ -1176,10 +1195,17 @@ where
         update: BuiltInDataUpdate<B::InternalItem, B::Item, M>,
     ) -> Result<(), ChartModelError> {
         self.validate_update(&update, None)?;
+        self.apply_validated_update(update);
+        Ok(())
+    }
+
+    pub(crate) fn apply_validated_update(
+        &mut self,
+        update: BuiltInDataUpdate<B::InternalItem, B::Item, M>,
+    ) {
         let effects = self.coordinator.apply(&mut self.time_scale, update);
         self.consume_data_effects(effects);
         self.flush_effects();
-        Ok(())
     }
 
     pub fn apply_custom_data_update<D: 'static>(
@@ -1225,7 +1251,7 @@ where
         Ok(())
     }
 
-    fn validate_update(
+    pub(crate) fn validate_update(
         &self,
         update: &BuiltInDataUpdate<B::InternalItem, B::Item, M>,
         removed: Option<SeriesId>,

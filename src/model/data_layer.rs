@@ -274,6 +274,7 @@ where
     custom_series: BTreeSet<SeriesId>,
     last_time_by_series: BTreeMap<SeriesId, B::InternalItem>,
     fulfilled_indices: BTreeSet<usize>,
+    fixed_utc: bool,
 }
 
 impl<B, M> DataLayer<B, M>
@@ -294,6 +295,7 @@ where
             custom_series: BTreeSet::new(),
             last_time_by_series: BTreeMap::new(),
             fulfilled_indices: BTreeSet::new(),
+            fixed_utc: false,
         }
     }
     pub(crate) fn set_color_parser(&mut self, parser: crate::model::colors::ColorParser) {
@@ -304,6 +306,108 @@ where
     }
     pub fn behavior_mut(&mut self) -> &mut B {
         &mut self.behavior
+    }
+
+    pub(crate) fn enable_fixed_utc(&mut self) {
+        self.fixed_utc = true;
+    }
+
+    // shortcut: stage retained rows as a copy, switch to touched-row staging if the desktop benchmark exceeds its budget.
+    pub(crate) fn stage_builtin_patch(&self) -> Self
+    where
+        B: Default,
+    {
+        Self {
+            behavior: B::default(),
+            color_parser: self.color_parser.clone(),
+            points: self.points.clone(),
+            series_types: self.series_types.clone(),
+            custom_series: self.custom_series.clone(),
+            last_time_by_series: self.last_time_by_series.clone(),
+            fulfilled_indices: self.fulfilled_indices.clone(),
+            fixed_utc: self.fixed_utc,
+        }
+    }
+
+    pub(crate) fn commit_builtin_patch(&mut self, staged: Self) {
+        self.points = staged.points;
+        self.last_time_by_series = staged.last_time_by_series;
+        self.fulfilled_indices = staged.fulfilled_indices;
+    }
+
+    pub(crate) fn apply_builtin_patch(
+        &mut self,
+        patch: Vec<(
+            SeriesId,
+            B::InternalItem,
+            B::Item,
+            Option<SeriesDataRow<B::InternalItem, B::Item, (), M>>,
+        )>,
+    ) -> Option<(
+        BTreeSet<SeriesId>,
+        BuiltInDataUpdate<B::InternalItem, B::Item, M>,
+    )>
+    where
+        B::Key: Ord,
+        B::InternalItem: PartialEq,
+        B::Item: PartialEq,
+        M: PartialEq,
+    {
+        let old_keys = self.keys();
+        let mut points: BTreeMap<_, _> = std::mem::take(&mut self.points)
+            .into_iter()
+            .map(|point| (self.behavior.key(&point.time), point))
+            .collect();
+        let mut changed = BTreeSet::new();
+        for (id, time, original, row) in patch {
+            let key = self.behavior.key(&time);
+            if let Some(mut row) = row {
+                let point = points.entry(key).or_insert_with(|| TimePointData {
+                    index: TimePointIndex::default(),
+                    time,
+                    original_time: original,
+                    weight: TickMarkWeightValue::default(),
+                    rows: BTreeMap::new(),
+                    custom_rows: BTreeMap::new(),
+                });
+                row.set_index(point.index);
+                if point.rows.get(&id) != Some(&row) {
+                    point.rows.insert(id, row);
+                    changed.insert(id);
+                }
+            } else if let Some(point) = points.get_mut(&key)
+                && point.rows.remove(&id).is_some()
+            {
+                changed.insert(id);
+            }
+        }
+        self.points = points.into_values().collect();
+        let first = *changed.first()?;
+        self.cleanup_empty_points();
+        let first_changed = self.first_changed_index(&old_keys);
+        self.reindex();
+        if let Some(index) = first_changed {
+            self.refill_weights(index);
+        }
+        for &id in &changed {
+            self.refresh_last_fulfilled_time(id);
+        }
+        let mut response = self.response_for(first, first_changed, None);
+        if first_changed.is_none() {
+            for &id in &changed {
+                if id != first {
+                    response.series.insert(
+                        id,
+                        SeriesChanges {
+                            rows: self.fulfilled_rows(id),
+                            info: None,
+                            changed_index: None,
+                        },
+                    );
+                }
+            }
+        }
+        Some((changed, response))
     }
 
     pub fn set_series_data(
@@ -353,8 +457,10 @@ where
         for row in prepared {
             let internal_time = row.time().clone();
             let point_index = self.ensure_point(internal_time.clone(), row.original_time().clone());
+            if !self.fixed_utc || row.is_fulfilled() {
+                last = Some(internal_time);
+            }
             self.points[point_index].rows.insert(series, row);
-            last = Some(internal_time);
         }
         self.series_types.insert(series, series_type);
         if let Some(last) = last {
@@ -632,7 +738,17 @@ where
         let fulfilled = row.is_fulfilled();
         self.points[point_index].rows.insert(series, row);
         let membership = self.refresh_point_membership(point_index);
-        if !historical_update {
+        if self.fixed_utc {
+            let at_last = self
+                .last_time_by_series
+                .get(&series)
+                .map(|last| self.compare_time(&internal_time, last));
+            if fulfilled && at_last != Some(Ordering::Less) {
+                self.last_time_by_series.insert(series, internal_time);
+            } else if !fulfilled && at_last == Some(Ordering::Equal) {
+                self.refresh_last_fulfilled_time(series);
+            }
+        } else if !historical_update {
             self.last_time_by_series.insert(series, internal_time);
         }
         let info = SeriesUpdateInfo {

@@ -44,6 +44,7 @@ where
 {
     behavior: B,
     numeric: Option<NumericViewport>,
+    fixed_utc_interval_ms: Option<u32>,
     numeric_widths: BTreeMap<crate::model::data_layer::SeriesId, f64>,
     options: HorzScaleOptions,
     width: f64,
@@ -111,6 +112,7 @@ where
         Self {
             behavior,
             numeric: None,
+            fixed_utc_interval_ms: None,
             numeric_widths: BTreeMap::new(),
             options,
             width: 0.0,
@@ -148,6 +150,25 @@ where
             start: None,
         });
     }
+    pub(crate) fn enable_fixed_utc(&mut self, interval_ms: u32) {
+        self.fixed_utc_interval_ms = Some(interval_ms);
+        self.enable_numeric();
+        self.visible_range_invalidated = true;
+        self.time_marks_cache = None;
+    }
+
+    pub(crate) fn aligned_utc_millis(seconds: f64, interval_ms: u32) -> Option<i64> {
+        let millis = (seconds * 1000.0).round();
+        (millis.abs() <= 9_007_199_254_740_991.0
+            && millis / 1000.0 == seconds
+            && (millis as i64).rem_euclid(i64::from(interval_ms)) == 0)
+            .then_some(millis as i64)
+    }
+
+    pub(crate) fn fixed_utc_interval_ms(&self) -> Option<u32> {
+        self.fixed_utc_interval_ms
+    }
+
     pub fn is_numeric(&self) -> bool {
         self.numeric.is_some()
     }
@@ -259,13 +280,18 @@ where
         self.width
     }
     pub fn bar_spacing(&self) -> f64 {
+        if let (Some(interval_ms), Some(view)) = (self.fixed_utc_interval_ms, self.numeric) {
+            return self.width * (f64::from(interval_ms) / 1000.0) / (view.to - view.from);
+        }
         self.bar_spacing
     }
     pub fn right_offset(&self) -> f64 {
         self.right_offset
     }
     pub fn is_empty(&self) -> bool {
-        self.width == 0.0 || self.points.is_empty() || self.base_index.is_none()
+        self.width == 0.0
+            || (self.fixed_utc_interval_ms.is_none()
+                && (self.points.is_empty() || self.base_index.is_none()))
     }
     pub(crate) fn last_time(&self) -> Option<&B::InternalItem> {
         self.points.last().map(|point| &point.time)
@@ -596,7 +622,10 @@ where
     pub fn fit_content(&mut self) -> Vec<TimeScaleEffect> {
         if self.is_numeric() {
             if !self.points.is_empty() {
-                let half = self.numeric_widths.values().copied().fold(0_f64, f64::max) / 2.;
+                let half = self.fixed_utc_interval_ms.map_or_else(
+                    || self.numeric_widths.values().copied().fold(0_f64, f64::max) / 2.0,
+                    |interval_ms| f64::from(interval_ms) / 2_000.0,
+                );
                 let a = self.numeric_at(0) - half;
                 let b = self.numeric_at(self.points.len() - 1) + half;
                 let span = b - a;
@@ -777,6 +806,10 @@ where
                 .map(|m| m * power)
                 .find(|v| *v >= raw)
                 .unwrap_or(raw);
+            let step = self.fixed_utc_interval_ms.map_or(step, |interval_ms| {
+                let interval = f64::from(interval_ms) / 1000.0;
+                (step / interval).ceil().max(1.0) * interval
+            });
             let mut marks = Vec::new();
             if step.is_finite() && step > 0. {
                 let first = (n.from / step).ceil() * step;
@@ -1075,7 +1108,7 @@ where
         }
         self.visible_range_invalidated = false;
         let old = self.visible_range;
-        if self.is_empty() {
+        if self.is_empty() || self.points.is_empty() {
             self.visible_range = TimeScaleVisibleRange::invalid();
         } else {
             if let Some(n) = self.numeric {
@@ -1086,10 +1119,14 @@ where
                 let end = self.points.partition_point(|p| {
                     self.behavior.numeric_value(&p.time).unwrap() <= n.to + half
                 });
-                self.visible_range = TimeScaleVisibleRange::new(Some(RangeImpl::new(
-                    Logical::new(first.saturating_sub(1) as f64),
-                    Logical::new(end.min(self.points.len() - 1) as f64),
-                )));
+                let visible = if self.fixed_utc_interval_ms.is_some() {
+                    (first < end).then(|| (first, end - 1))
+                } else {
+                    Some((first.saturating_sub(1), end.min(self.points.len() - 1)))
+                };
+                self.visible_range = TimeScaleVisibleRange::new(visible.map(|(first, end)| {
+                    RangeImpl::new(Logical::new(first as f64), Logical::new(end as f64))
+                }));
             } else {
                 let right = self.right_offset + self.base().value();
                 let left = right - self.width / self.bar_spacing + 1.0;

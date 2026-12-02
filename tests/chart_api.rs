@@ -774,3 +774,207 @@ fn last_value_scale_modes_display_modes_and_color_precedence() {
         }
     }
 }
+
+#[test]
+fn fixed_utc_history_patch_preserves_viewport_across_a_long_gap() {
+    use feather_charts::api::{HorizontalRange, SeriesPatch};
+    use std::time::Instant;
+
+    let mut chart = Chart::default();
+    chart.enable_fixed_utc(60_000).unwrap();
+    let series = add(&mut chart);
+    let first = 60.0;
+    let tail = 60.0 * 24.0 * 366.0;
+    let time = |seconds| Time::from(UtcTimestamp::new(seconds));
+    let bounds = HorizontalRange {
+        from: time(first),
+        to: time(tail + 60.0),
+    };
+    chart.set_visible_horizontal_range(bounds).unwrap();
+    chart
+        .set_data(series, vec![row(first, 10.0), row(tail, 40.0)])
+        .unwrap();
+    chart
+        .prepare(iced::Size::new(800.0, 480.0), 1.0, Instant::now())
+        .unwrap();
+    let x = |chart: &Chart, t| chart.horizontal_to_coordinate(&time(t)).unwrap().unwrap();
+    let before = [x(&chart, first), x(&chart, tail)];
+    let middle = 600.0;
+    let hit = chart.coordinate_to_horizontal(x(&chart, middle));
+    assert_eq!(hit, Some(time(middle)));
+    chart
+        .apply_series_patch(vec![SeriesPatch::Upsert {
+            series,
+            item: row(middle, 20.0),
+        }])
+        .unwrap();
+    chart
+        .prepare(iced::Size::new(800.0, 480.0), 1.0, Instant::now())
+        .unwrap();
+    let after = [x(&chart, first), x(&chart, tail)];
+    for (before, after) in before.into_iter().zip(after) {
+        assert!((before - after).abs() <= 1.0, "{before} vs {after}");
+    }
+    assert_eq!(chart.visible_horizontal_range().unwrap().from, time(first));
+    assert_eq!(chart.model().series(series).unwrap().bars().rows().len(), 3);
+    chart
+        .apply_series_patch(vec![SeriesPatch::Remove {
+            series,
+            time: time(middle),
+        }])
+        .unwrap();
+    assert_eq!(chart.model().series(series).unwrap().bars().rows().len(), 2);
+    assert_eq!(chart.coordinate_to_horizontal(x(&chart, middle)), hit);
+}
+
+#[test]
+fn fixed_utc_patch_rejects_an_invalid_second_edit_without_changes() {
+    use feather_charts::api::{
+        ChartEvent, DataChangeScope, EventInterests, SeriesPatch, SeriesPatchError,
+    };
+    use feather_charts::model::plot_data::MutablePlotRow;
+
+    let mut chart = Chart::default();
+    chart.enable_fixed_utc(60_000).unwrap();
+    let first = add(&mut chart);
+    let second = add(&mut chart);
+    chart
+        .set_data(first, vec![row(60.0, 10.0), row(120.0, 20.0)])
+        .unwrap();
+    chart.set_data(second, vec![row(120.0, 30.0)]).unwrap();
+    chart.set_event_interests(EventInterests {
+        data_changed: true,
+        ..Default::default()
+    });
+    let _ = chart.take_events();
+    let error = chart
+        .apply_series_patch(vec![
+            SeriesPatch::Upsert {
+                series: first,
+                item: row(60.0, 15.0),
+            },
+            SeriesPatch::Upsert {
+                series: second,
+                item: row(61.0, 5.0),
+            },
+        ])
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        ChartError::InvalidSeriesPatch {
+            index: 1,
+            reason: SeriesPatchError::MisalignedTime
+        }
+    ));
+    assert_eq!(
+        chart.model().series(first).unwrap().bars().rows()[0]
+            .values()
+            .unwrap()[3],
+        10.0
+    );
+    assert!(chart.take_events().is_empty());
+
+    chart
+        .apply_series_patch(vec![
+            SeriesPatch::Upsert {
+                series: first,
+                item: row(60.0, 15.0),
+            },
+            SeriesPatch::Upsert {
+                series: first,
+                item: row(120.0, 25.0),
+            },
+            SeriesPatch::Remove {
+                series: second,
+                time: UtcTimestamp::new(120.0).into(),
+            },
+        ])
+        .unwrap();
+    assert_eq!(
+        chart
+            .model()
+            .series(first)
+            .unwrap()
+            .bars()
+            .rows()
+            .iter()
+            .map(|r| r.values().unwrap()[3])
+            .collect::<Vec<_>>(),
+        [15.0, 25.0]
+    );
+    assert!(
+        chart
+            .model()
+            .series(second)
+            .unwrap()
+            .bars()
+            .rows()
+            .is_empty()
+    );
+    assert_eq!(
+        chart
+            .take_events()
+            .iter()
+            .filter_map(|e| match e {
+                ChartEvent::DataChanged {
+                    series,
+                    scope: DataChangeScope::Update,
+                } => Some(*series),
+                _ => None,
+            })
+            .collect::<Vec<_>>(),
+        [first, second]
+    );
+    chart
+        .apply_series_patch(vec![
+            SeriesPatch::Upsert {
+                series: first,
+                item: row(60.0, 15.0),
+            },
+            SeriesPatch::Remove {
+                series: second,
+                time: UtcTimestamp::new(120.0).into(),
+            },
+        ])
+        .unwrap();
+    assert!(chart.take_events().is_empty());
+}
+
+#[test]
+fn fixed_utc_validates_bootstrap_and_updates_before_trailing_whitespace() {
+    use feather_charts::api::{SeriesPatch, SeriesPatchError};
+    use feather_charts::model::data_consumer::WhitespaceData;
+
+    let mut chart = Chart::default();
+    let series = add(&mut chart);
+    let insert = |seconds| SeriesPatch::Upsert {
+        series,
+        item: row(seconds, 10.0),
+    };
+    assert!(matches!(
+        chart.apply_series_patch(vec![insert(0.0)]),
+        Err(ChartError::UnsupportedSeriesPatchMode)
+    ));
+    chart.enable_fixed_utc(60_000).unwrap();
+    assert!(matches!(
+        chart.set_data(series, vec![row(61.0, 10.0)]),
+        Err(ChartError::InvalidData { index: 0 })
+    ));
+    assert!(matches!(
+        chart.apply_series_patch(vec![insert(-0.0), insert(0.0)]),
+        Err(ChartError::InvalidSeriesPatch {
+            index: 1,
+            reason: SeriesPatchError::DuplicateSlot
+        })
+    ));
+
+    let whitespace = BuiltInSeriesDataItem::Line(LineDataItem::Whitespace(WhitespaceData {
+        time: UtcTimestamp::new(240.0).into(),
+        custom_values: None,
+    }));
+    chart
+        .set_data(series, vec![row(60.0, 10.0), whitespace])
+        .unwrap();
+    chart.update_data(series, row(120.0, 20.0), false).unwrap();
+    assert_eq!(chart.model().series(series).unwrap().bars().rows().len(), 2);
+}

@@ -798,7 +798,22 @@ where
     } else {
         Vec::new()
     };
+    let fixed_line_segments = match view {
+        PaneView::Line(view) if model.time_scale().fixed_utc_interval_ms().is_some() => {
+            view.data().and_then(|data| data.split_at_gaps())
+        }
+        _ => None,
+    };
     let line = match view {
+        PaneView::Line(_) if let Some(segments) = &fixed_line_segments => {
+            let mut line = LineDrawCommands::default();
+            for segment in segments {
+                let commands = segment.draw_commands(ratio);
+                line.strokes.extend(commands.strokes);
+                line.markers.extend(commands.markers);
+            }
+            line
+        }
         PaneView::Line(view) => view
             .data()
             .map(|data| data.draw_commands(ratio))
@@ -824,10 +839,27 @@ where
             )?,
         );
     }
-    if let Some(id) = id
-        && let Some(hit) = super::hit_testing::prepare(model, id, view)
-    {
-        snapshot.hit_series.push(hit);
+    if let Some(id) = id {
+        if let Some(segments) = fixed_line_segments {
+            let series = model.series(id).expect("prepared line series");
+            let tolerance = series.common_options().hit_test_tolerance;
+            let crate::model::series_options::SeriesOptionsMap::Line(options) = series.options()
+            else {
+                unreachable!("prepared line view has line options");
+            };
+            for segment in &segments {
+                snapshot
+                    .hit_series
+                    .push(super::hit_testing::PreparedSeriesHit::line(
+                        id,
+                        segment,
+                        options.style.line_type,
+                        tolerance,
+                    ));
+            }
+        } else if let Some(hit) = super::hit_testing::prepare(model, id, view) {
+            snapshot.hit_series.push(hit);
+        }
     }
 
     if let Some(id) = id {

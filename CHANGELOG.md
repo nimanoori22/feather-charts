@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Add opt-in fixed-interval UTC coordinates and atomic historical batch edits
+  for built-in series. Cached data can be inserted or removed without changing
+  the UTC positions of other candles.
+
 ## feather-charts 0.2.1 — 2026-12-01
 
 ### Fixed

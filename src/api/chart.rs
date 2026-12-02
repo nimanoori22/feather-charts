@@ -5,7 +5,9 @@ use crate::model::{
     data_layer::{DataLayer, DataLayerError, SeriesId},
     get_series_plot_row_creator::create_builtin_plot_row,
     horz_scale_behavior_time::{
-        horz_scale_behavior_time::HorzScaleBehaviorTime, time_utils::TimeConversionError,
+        horz_scale_behavior_time::HorzScaleBehaviorTime,
+        time_utils::TimeConversionError,
+        types::{Time, UtcTimestamp},
     },
     localization_options::LocalizationOptions,
     pane::PriceScalePosition,
@@ -51,6 +53,11 @@ pub enum ChartError {
     UnknownSeries(SeriesId),
     UnsupportedSeries,
     HistoricalUpdateWithConflation(SeriesId),
+    UnsupportedSeriesPatchMode,
+    InvalidSeriesPatch {
+        index: usize,
+        reason: SeriesPatchError,
+    },
     InvalidData {
         index: usize,
     },
@@ -66,6 +73,29 @@ pub enum ChartError {
     },
     UnknownMarkerCollection(super::MarkerCollectionId),
 }
+/// One edit in a fixed-interval UTC series batch.
+pub enum SeriesPatch<T, M = ()> {
+    Upsert {
+        series: SeriesId,
+        item: BuiltInSeriesDataItem<T, M>,
+    },
+    Remove {
+        series: SeriesId,
+        time: T,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SeriesPatchError {
+    UnknownSeries,
+    UnsupportedSeries,
+    ConflatedSeries,
+    InvalidTime,
+    MisalignedTime,
+    InvalidData,
+    DuplicateSlot,
+}
+
 impl std::fmt::Display for ChartError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{self:?}")
@@ -165,6 +195,106 @@ impl<M: Clone + 'static> Chart<HorzScaleBehaviorTime, M> {
         chart.model.preview_runtime_options(&Default::default())?;
         Ok(chart)
     }
+    /// Enable sparse fixed-interval UTC coordinates before loading series data.
+    pub fn enable_fixed_utc(&mut self, interval_ms: u32) -> Result<(), ChartError> {
+        let scale = self.model.time_scale();
+        if interval_ms == 0 || scale.has_points() || scale.is_numeric() {
+            return Err(ChartError::UnsupportedSeriesPatchMode);
+        }
+        self.model.enable_fixed_utc(interval_ms);
+        self.layer.enable_fixed_utc();
+        Ok(())
+    }
+
+    /// Atomically edit built-in series on the fixed UTC grid.
+    pub fn apply_series_patch(&mut self, ops: Vec<SeriesPatch<Time, M>>) -> Result<(), ChartError>
+    where
+        M: PartialEq,
+    {
+        use self::SeriesPatchError as Reason;
+        use crate::model::ihorz_scale_behavior::HorzScaleBehavior;
+        if ops.is_empty() {
+            return Ok(());
+        }
+        let scale = self.model.time_scale();
+        let n = scale
+            .fixed_utc_interval_ms()
+            .ok_or(ChartError::UnsupportedSeriesPatchMode)?;
+        let behavior = scale.behavior();
+        let mut keys = std::collections::BTreeSet::new();
+        let mut patch = Vec::with_capacity(ops.len());
+        let mut parser = self.color_parser();
+        for (index, op) in ops.into_iter().enumerate() {
+            let invalid = |reason| ChartError::InvalidSeriesPatch { index, reason };
+            let (series, time, item) = match op {
+                SeriesPatch::Upsert { series, item } => (series, item.time().clone(), Some(item)),
+                SeriesPatch::Remove { series, time } => (series, time, None),
+            };
+            let kind = self.kind(series).map_err(|_| {
+                if self.model.pane_for_series(series).is_some() {
+                    invalid(Reason::UnsupportedSeries)
+                } else {
+                    invalid(Reason::UnknownSeries)
+                }
+            })?;
+            let threshold = self
+                .model
+                .series(series)
+                .and_then(|series| series.common_options().conflation_threshold_factor);
+            self.check_historical_conflation(series, true, threshold)
+                .map_err(|_| invalid(Reason::ConflatedSeries))?;
+            let internal = behavior
+                .to_internal(&time)
+                .map_err(|_| invalid(Reason::InvalidTime))?;
+            let seconds = internal.timestamp.seconds();
+            let millis = TimeScale::<HorzScaleBehaviorTime>::aligned_utc_millis(seconds, n)
+                .ok_or_else(|| invalid(Reason::MisalignedTime))?;
+            let time = Time::UtcTimestamp(UtcTimestamp::new(millis as f64 / 1000.0));
+            let internal = behavior
+                .to_internal(&time)
+                .map_err(|_| invalid(Reason::InvalidTime))?;
+            if !keys.insert((series, behavior.key(&internal))) {
+                return Err(invalid(Reason::DuplicateSlot));
+            }
+            let row = if let Some(mut item) = item {
+                *item.time_mut() = time.clone();
+                validate_data(
+                    behavior,
+                    kind,
+                    std::slice::from_ref(&item),
+                    false,
+                    &mut parser,
+                    false,
+                )
+                .map_err(|_| invalid(Reason::InvalidData))?;
+                Some(
+                    create_builtin_plot_row(
+                        kind,
+                        internal,
+                        TimePointIndex::default(),
+                        item,
+                        time.clone(),
+                    )
+                    .map_err(|_| invalid(Reason::InvalidData))?,
+                )
+            } else {
+                None
+            };
+            patch.push((series, internal, time, row));
+        }
+        let mut staged = self.layer.stage_builtin_patch();
+        if let Some((changed, update)) = staged.apply_builtin_patch(patch) {
+            self.model.validate_update(&update, None)?;
+            self.layer.commit_builtin_patch(staged);
+            self.model.apply_validated_update(update);
+            self.revision = self.revision.wrapping_add(1);
+            for series in changed {
+                self.data_changed(series, super::DataChangeScope::Update);
+            }
+        }
+        Ok(())
+    }
+
     /// Calendar chart with typed metadata. Use `Rc<T>` to share payloads without deep copies.
     /// Existing unit-metadata callers can keep using Chart::new or Default.
     pub fn new_with_metadata(options: ChartModelOptions) -> Self {
@@ -312,18 +442,21 @@ impl<B: ChartBehavior, M: Clone + 'static> Chart<B, M> {
     pub fn set_data(
         &mut self,
         id: SeriesId,
-        data: Vec<BuiltInSeriesDataItem<B::Item, M>>,
+        mut data: Vec<BuiltInSeriesDataItem<B::Item, M>>,
     ) -> Result<(), ChartError> {
         let kind = self.kind(id)?;
+        let fixed = self.normalize_fixed_utc_data(&mut data)?;
         validate_data(
             self.model.time_scale().behavior(),
             kind,
             &data,
             true,
             &mut self.color_parser(),
-            self.model.time_scale().is_numeric(),
+            !fixed && self.model.time_scale().is_numeric(),
         )?;
-        self.validate_numeric_data(id, &data, true, None)?;
+        if !fixed {
+            self.validate_numeric_data(id, &data, true, None)?;
+        }
         if data.is_empty() {
             self.cancel_interaction();
         }
@@ -339,18 +472,21 @@ impl<B: ChartBehavior, M: Clone + 'static> Chart<B, M> {
     pub fn update_data(
         &mut self,
         id: SeriesId,
-        item: BuiltInSeriesDataItem<B::Item, M>,
+        mut item: BuiltInSeriesDataItem<B::Item, M>,
         historical: bool,
     ) -> Result<(), ChartError> {
+        let fixed = self.normalize_fixed_utc_data(std::slice::from_mut(&mut item))?;
         validate_data(
             self.model.time_scale().behavior(),
             self.kind(id)?,
             std::slice::from_ref(&item),
             false,
             &mut self.color_parser(),
-            self.model.time_scale().is_numeric(),
+            !fixed && self.model.time_scale().is_numeric(),
         )?;
-        self.validate_numeric_data(id, std::slice::from_ref(&item), false, None)?;
+        if !fixed {
+            self.validate_numeric_data(id, std::slice::from_ref(&item), false, None)?;
+        }
         let threshold = self
             .model
             .series(id)
@@ -366,6 +502,31 @@ impl<B: ChartBehavior, M: Clone + 'static> Chart<B, M> {
         self.data_changed(id, super::DataChangeScope::Update);
         Ok(())
     }
+    fn normalize_fixed_utc_data(
+        &self,
+        data: &mut [BuiltInSeriesDataItem<B::Item, M>],
+    ) -> Result<bool, ChartError> {
+        let scale = self.model.time_scale();
+        let Some(interval_ms) = scale.fixed_utc_interval_ms() else {
+            return Ok(false);
+        };
+        let behavior = scale.behavior();
+        for (index, item) in data.iter_mut().enumerate() {
+            let time = behavior
+                .to_internal(item.time())
+                .map_err(B::conversion_error)?;
+            let seconds = behavior
+                .numeric_value(&time)
+                .ok_or(ChartError::InvalidData { index })?;
+            let millis = TimeScale::<B>::aligned_utc_millis(seconds, interval_ms)
+                .ok_or(ChartError::InvalidData { index })?;
+            *item.time_mut() = behavior
+                .numeric_item(millis as f64 / 1000.0)
+                .ok_or(ChartError::InvalidData { index })?;
+        }
+        Ok(true)
+    }
+
     pub(super) fn check_historical_conflation(
         &self,
         id: SeriesId,
@@ -703,7 +864,13 @@ impl<B: ChartBehavior, M: Clone + 'static> Chart<B, M> {
     }
     pub fn set_logical_range(&mut self, range: crate::model::time_data::LogicalRange) {
         self.cancel_viewport_interaction();
-        self.model.set_logical_range(range);
+        if let Some(interval_ms) = self.model.time_scale().fixed_utc_interval_ms() {
+            let interval = f64::from(interval_ms) / 1000.0;
+            self.model
+                .set_numeric_range(range.from.value() * interval, range.to.value() * interval);
+        } else {
+            self.model.set_logical_range(range);
+        }
     }
     pub fn set_right_offset(&mut self, offset: f64) {
         self.cancel_viewport_interaction();

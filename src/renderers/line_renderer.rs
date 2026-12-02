@@ -75,6 +75,41 @@ pub struct LineRendererData {
     pub point_markers_radius: Option<f64>,
 }
 impl LineRendererData {
+    /// Separate segments on a fixed grid. Ordinary ordinal line series keep
+    /// connecting adjacent stored samples.
+    pub(crate) fn split_at_gaps(&self) -> Option<Vec<Self>> {
+        let segments = self
+            .items
+            .as_slice()
+            .chunk_by(|a, b| (b.x - a.x).abs() <= self.bar_width * 1.5);
+        if segments.clone().count() < 2 {
+            return None;
+        }
+        let mut offset = 0;
+        Some(
+            segments
+                .filter_map(|items| {
+                    let start = offset;
+                    offset += items.len();
+                    let from = self.visible_range.from.max(start);
+                    let to = self.visible_range.to.min(offset);
+                    (from < to).then(|| Self {
+                        items: items.to_vec(),
+                        visible_range: SeriesItemsIndexesRange {
+                            from: from - start,
+                            to: to - start,
+                        },
+                        bar_width: self.bar_width,
+                        line_type: self.line_type,
+                        line_width: self.line_width,
+                        line_style: self.line_style,
+                        point_markers_radius: self.point_markers_radius,
+                    })
+                })
+                .collect(),
+        )
+    }
+
     pub fn draw_commands(&self, ratio: PixelRatio) -> LineDrawCommands {
         if !ratio.horizontal.is_finite()
             || !ratio.vertical.is_finite()
@@ -138,6 +173,44 @@ impl LineRendererData {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn fixed_grid_split_leaves_missing_intervals_without_a_line() {
+        let data = LineRendererData {
+            items: [0.0, 5.0, 50.0, 55.0]
+                .into_iter()
+                .enumerate()
+                .map(|(i, x)| LinePoint {
+                    index: (i as f64).into(),
+                    x,
+                    y: 1.0,
+                    color: "red".into(),
+                })
+                .collect(),
+            visible_range: SeriesItemsIndexesRange { from: 0, to: 4 },
+            bar_width: 5.0,
+            line_type: Some(LineType::Simple),
+            line_width: LineWidth::Two,
+            line_style: LineStyle::Solid,
+            point_markers_radius: None,
+        };
+        let segments = data.split_at_gaps().unwrap();
+        assert_eq!(segments.len(), 2);
+        let ratio = PixelRatio {
+            horizontal: 1.0,
+            vertical: 1.0,
+        };
+        let first = segments[0].draw_commands(ratio);
+        let second = segments[1].draw_commands(ratio);
+        assert!(matches!(
+            first.strokes[0].path.last(),
+            Some(PathOperation::LineTo(Point { x: 5.0, .. }))
+        ));
+        assert!(matches!(
+            second.strokes[0].path.first(),
+            Some(PathOperation::MoveTo(Point { x: 50.0, .. }))
+        ));
+    }
+
     #[test]
     fn markers_are_independent_reverse_order_and_bitmap_snapped() {
         let data = LineRendererData {

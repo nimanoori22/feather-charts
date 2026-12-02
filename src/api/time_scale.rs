@@ -6,6 +6,15 @@ impl<B: ChartBehavior, M: Clone + 'static> Chart<B, M> {
     /// Resolves current lazy range state without consuming commands or queued events.
     /// Queued navigation settles during the next frame preparation.
     pub fn visible_logical_range(&mut self) -> Option<LogicalRange> {
+        let scale = self.model.time_scale();
+        if let Some(interval_ms) = scale.fixed_utc_interval_ms() {
+            let (from, to) = scale.numeric_range()?;
+            let interval = f64::from(interval_ms) / 1000.0;
+            return Some(LogicalRange {
+                from: (from / interval).into(),
+                to: (to / interval).into(),
+            });
+        }
         self.model
             .visible_logical_range()
             .map(|range| LogicalRange {
@@ -15,6 +24,14 @@ impl<B: ChartBehavior, M: Clone + 'static> Chart<B, M> {
     }
     /// Owned original horizontal items, clipped to the available data domain.
     pub fn visible_horizontal_range(&mut self) -> Option<HorizontalRange<B::Item>> {
+        let scale = self.model.time_scale();
+        if scale.fixed_utc_interval_ms().is_some() {
+            let (from, to) = scale.numeric_range()?;
+            return Some(HorizontalRange {
+                from: scale.behavior().numeric_item(from)?,
+                to: scale.behavior().numeric_item(to)?,
+            });
+        }
         self.model.visible_horizontal_range()
     }
     /// Both endpoints select the next available item, clamped at domain edges.

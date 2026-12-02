@@ -186,6 +186,23 @@ impl HorzScaleBehavior for HorzScaleBehaviorTime {
         TimeKey::new(item.timestamp.seconds())
     }
 
+    fn numeric_value(&self, item: &Self::InternalItem) -> Option<f64> {
+        Some(item.timestamp.seconds())
+    }
+
+    fn numeric_item(&self, value: f64) -> Option<Self::Item> {
+        let timestamp = crate::model::horz_scale_behavior_time::types::UtcTimestamp::new(value);
+        timestamp.to_date_time()?;
+        Some(Time::UtcTimestamp(timestamp))
+    }
+
+    fn format_numeric(&self, value: f64) -> String {
+        self.numeric_item(value)
+            .and_then(|item| self.to_internal(&item).ok())
+            .map(|time| self.format_item(&time))
+            .unwrap_or_default()
+    }
+
     fn cache_key(&self, item: &Self::InternalItem) -> Self::CacheKey {
         item.timestamp
             .to_date_time()
