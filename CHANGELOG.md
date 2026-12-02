@@ -1,5 +1,13 @@
 # Changelog
 
+## feather-charts 0.3.1 — 2026-12-02
+
+### Fixed
+
+- Preserve absolute price-axis ticks, grid lines, and the last-price line when
+  panning beyond the series' data.
+- Zoom the time scale around the pointer when scrolling over the bottom axis.
+
 ## feather-charts 0.3.0 — 2026-12-02
 
 ### Added

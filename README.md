@@ -43,7 +43,7 @@ Feather Charts is available on [crates.io](https://crates.io/crates/feather-char
 Add it to an Iced application with:
 
 ```sh
-cargo add feather-charts@0.3.0
+cargo add feather-charts@0.3.1
 ```
 
 The Cargo package name is `feather-charts`; Rust imports use `feather_charts`.
