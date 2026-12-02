@@ -2,6 +2,7 @@
 pub use super::axis_pointer::AxisGestureOptions;
 use super::{
     axis_pointer::{Action, AxisPointer},
+    chart_input::{ChartInteraction, Navigation},
     chart_layout::ChartLayout,
 };
 use iced::{Point, widget::canvas::Event};
@@ -45,6 +46,41 @@ impl TimeAxisInput {
                 && f64::from(point.y) < r.origin.y + r.size.height
         })
     }
+    pub(crate) fn wheel_zoom(
+        &mut self,
+        event: &Event,
+        point: Option<Point>,
+        layouts: &[ChartLayout],
+    ) -> Option<ChartInteraction> {
+        if self.pointer.active() {
+            return None;
+        }
+        let Event::Mouse(iced::mouse::Event::WheelScrolled { delta }) = event else {
+            return None;
+        };
+        let point = point.filter(|point| Self::hit_test(*point, layouts))?;
+        let layout = layouts
+            .iter()
+            .find(|l| l.time_axis.size.height > 0. && l.time_axis.size.width > 0.)?;
+        let zoom = match delta {
+            iced::mouse::ScrollDelta::Lines { y, .. } => f64::from(*y),
+            iced::mouse::ScrollDelta::Pixels { y, .. } => f64::from(*y) / 100.,
+        };
+        if !zoom.is_finite() || zoom == 0. {
+            return None;
+        }
+        self.pointer.clear_pairs();
+        Some(ChartInteraction {
+            position: None,
+            navigation: Some(Navigation::Wheel {
+                x: f64::from(point.x) - layout.time_axis.origin.x,
+                zoom: zoom.clamp(-1., 1.),
+                scroll: 0.,
+            }),
+            capture: true,
+        })
+    }
+
     pub fn update(
         &mut self,
         event: &Event,

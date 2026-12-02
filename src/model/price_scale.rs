@@ -431,6 +431,25 @@ impl PriceScale {
     pub(crate) fn accepts_custom_range(&self, range: PriceRangeImpl) -> bool {
         !self.is_log() || can_convert_price_range_from_log(Some(range), self.log_formula)
     }
+    pub(crate) fn is_absolute(&self) -> bool {
+        !self.is_percentage() && !self.is_indexed_to_100()
+    }
+
+    fn keep_empty_viewport_range(&self) -> bool {
+        self.is_absolute()
+            && self.sources.iter().any(|source| {
+                let source = source.borrow();
+                source.visible() && source.has_data()
+            })
+    }
+
+    pub(crate) fn settle_empty_viewport(&mut self) {
+        self.pending_range.set(None);
+        if !self.keep_empty_viewport_range() {
+            self.set_price_range(None);
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.ensure_price_range();
         self.height <= 0.0 || self.range.get().is_none_or(|range| range.is_empty())
@@ -631,6 +650,9 @@ impl PriceScale {
                 r = convert_price_range_to_log(Some(r), self.log_formula).unwrap();
             }
             range = Some(r);
+        }
+        if range.is_none() && self.keep_empty_viewport_range() {
+            return false;
         }
         self.range.set(range);
         self.source_margin_above.set(above);
@@ -900,7 +922,10 @@ impl PriceScale {
     }
 
     fn build_marks(&self) -> Vec<PriceMark> {
-        let (Some(range), Some(first)) = (self.range.get(), self.first_value()) else {
+        let first = self
+            .first_value()
+            .or_else(|| self.is_absolute().then_some(0.));
+        let (Some(range), Some(first)) = (self.range.get(), first) else {
             return Vec::new();
         };
         if self.is_empty() || self.internal_height() <= 0.0 {

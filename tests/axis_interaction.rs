@@ -735,3 +735,75 @@ fn append_during_historical_pan_keeps_the_pointer_anchor() {
     pan(&mut chart, None, 551.0);
     assert!(chart.visible_logical_range().unwrap().from.value() < before.from.value());
 }
+
+#[test]
+fn canvas_bottom_axis_wheel_zooms_timeline_in_both_directions() {
+    let mut c = chart();
+    let mut state = ChartState::default();
+    let before = c.model().time_scale().bar_spacing();
+    let point = axis(&c, 0.6);
+    let wheel = |y| {
+        Event::Mouse(mouse::Event::WheelScrolled {
+            delta: mouse::ScrollDelta::Lines { x: 0., y },
+        })
+    };
+    input(&mut c, &mut state, wheel(1.), Some(point));
+    let zoomed = c.model().time_scale().bar_spacing();
+    assert!(zoomed > before);
+    input(&mut c, &mut state, wheel(-1.), Some(point));
+    assert!(c.model().time_scale().bar_spacing() < zoomed);
+    let mut options = c.mouse_navigation_options();
+    options.wheel_zoom = false;
+    c.set_mouse_navigation_options(options);
+    let disabled = c.model().time_scale().bar_spacing();
+    input(&mut c, &mut state, wheel(1.), Some(point));
+    assert_eq!(disabled, c.model().time_scale().bar_spacing());
+}
+
+#[test]
+fn empty_absolute_view_keeps_ticks_and_last_bar_line_on_both_sides() {
+    use feather_charts::model::{hit_test::PriceLineKind, time_data::LogicalRange};
+    let mut c = chart();
+    let id = c.series_ids().next().unwrap();
+    c.set_data(
+        id,
+        (1..=250)
+            .map(|i| {
+                let time = UtcTimestamp::new(i as f64).into();
+                let item = if (100..=180).contains(&i) {
+                    LineDataItem::Data(LineData {
+                        time,
+                        value: 100. + (i % 10) as f64,
+                        color: None,
+                        custom_values: None,
+                    })
+                } else {
+                    LineDataItem::Whitespace(WhitespaceData {
+                        time,
+                        custom_values: None,
+                    })
+                };
+                BuiltInSeriesDataItem::Line(item)
+            })
+            .collect(),
+    )
+    .unwrap();
+    for (from, to) in [(109., 140.), (29., 60.), (209., 240.)] {
+        c.set_logical_range(LogicalRange {
+            from: from.into(),
+            to: to.into(),
+        });
+        prepare(&mut c);
+        assert!(
+            !c.frame().plot.axes.as_ref().unwrap().right.marks.is_empty(),
+            "missing ticks for {from}..{to}"
+        );
+        assert!(
+            c.frame()
+                .plot
+                .price_line_kinds
+                .contains(&PriceLineKind::LastValue),
+            "missing last-bar line for {from}..{to}"
+        );
+    }
+}

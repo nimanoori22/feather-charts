@@ -8,6 +8,9 @@ pub trait PriceScaleDataSource {
     fn set_z_order(&mut self, z_order: i32);
     fn visible(&self) -> bool;
     fn first_value(&self) -> Option<FirstValue>;
+    fn has_data(&self) -> bool {
+        self.first_value().is_some()
+    }
     /// Formats through the owning source without exposing a borrowed formatter.
     /// This permits Pane-owned adapters to borrow a Series through `RefCell`.
     fn format_price(&self, price: f64) -> String;

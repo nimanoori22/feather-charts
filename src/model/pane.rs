@@ -103,6 +103,9 @@ where
         let visible = self.visible.get();
         self.series.borrow().first_value(visible.as_ref())
     }
+    fn has_data(&self) -> bool {
+        self.series.borrow().bars().last().is_some()
+    }
     fn format_price(&self, price: f64) -> String {
         self.series.borrow().format_price(price)
     }
@@ -163,7 +166,7 @@ pub struct Pane<I = (), O = (), M = ()> {
     right_price_scale: PriceScale,
     overlay_price_scales: BTreeMap<String, PriceScale>,
     grid: Grid,
-    grid_price_marks_generation: Option<u64>,
+    grid_price_marks_generation: Option<(PriceScalePosition, u64, bool)>,
     attached_sources: Vec<AttachedSource>,
     ordered_source_ids_cache: Option<Vec<SeriesId>>,
     visible_range: PriceScaleVisibleRange,
@@ -327,15 +330,22 @@ where
     /// TimeScale marks because Pane deliberately does not own TimeScale.
     pub fn refresh_grid(&mut self, options: &GridOptions, time_marks: &[TimeMark]) {
         let position = self.default_price_scale_position();
+        let has_width = self.width > 0.;
         let (price_marks, marks_generation) = {
             let scale = self
                 .price_scale_mut_existing(&position)
                 .expect("the selected default price scale always exists");
-            (scale.marks().to_vec(), scale.marks_generation())
+            let marks = if has_width {
+                scale.marks().to_vec()
+            } else {
+                Vec::new()
+            };
+            (marks, scale.marks_generation())
         };
-        if self.grid_price_marks_generation != Some(marks_generation) {
+        let marks_key = (position, marks_generation, has_width);
+        if self.grid_price_marks_generation.as_ref() != Some(&marks_key) {
             self.grid.pane_view_mut().update(UpdateType::Data);
-            self.grid_price_marks_generation = Some(marks_generation);
+            self.grid_price_marks_generation = Some(marks_key);
         }
         self.grid
             .pane_view_mut()
@@ -750,7 +760,7 @@ where
             if let Some(visible) = visible.filter(|_| has_sources) {
                 scale.invalidate_price_range(*visible);
             } else if scale.is_auto_scale() {
-                scale.set_price_range(None);
+                scale.settle_empty_viewport();
             }
         }
     }
@@ -789,7 +799,7 @@ where
             Some(visible) if has_sources => {
                 scale.recalculate_price_range(visible);
             }
-            _ if scale.is_auto_scale() => scale.set_price_range(None),
+            _ if scale.is_auto_scale() => scale.settle_empty_viewport(),
             _ => {}
         }
         if scale.price_range() == before {
@@ -1246,12 +1256,15 @@ mod tests {
                 5.0, 20.0
             ))
         );
-        assert_eq!(
-            pane.recalculate(None),
-            vec![PaneEffect::RecalculateAllPanes, PaneEffect::LightUpdate]
-        );
+        let left = pane.left_price_scale().price_range();
+        let overlay = pane.price_scale_by_id("h").unwrap().price_range();
+        assert!(pane.recalculate(None).is_empty());
+        assert_eq!(pane.left_price_scale().price_range(), left);
+        assert_eq!(pane.price_scale_by_id("h").unwrap().price_range(), overlay);
+        pane.detach_series(SeriesId::new(1)).unwrap();
+        pane.detach_series(SeriesId::new(2)).unwrap();
         assert_eq!(pane.left_price_scale().price_range(), None);
-        assert_eq!(pane.price_scale_by_id("h").unwrap().price_range(), None);
+        assert!(pane.price_scale_by_id("h").is_none());
     }
 
     #[test]
@@ -1459,6 +1472,7 @@ mod tests {
     #[test]
     fn grid_snapshot_uses_default_scale_marks_and_is_invalidated_by_resize() {
         let mut pane = Pane::new(0, PaneOptions::default(), &layout());
+        pane.set_width(100.0);
         pane.set_height(120.0);
         pane.attach_series(histogram_handle(1, 0.0, 20.0), PriceScalePosition::Right)
             .unwrap();

@@ -143,7 +143,11 @@ where
             let Some(scale) = state.price_scale_for_source(id) else {
                 continue;
             };
-            let Some(first) = series.first_value(visible.as_ref()) else {
+            let Some(first) = series
+                .first_value(visible.as_ref())
+                .map(|first| first.value)
+                .or_else(|| scale.is_absolute().then_some(0.))
+            else {
                 continue;
             };
             if scale.is_empty() {
@@ -163,7 +167,7 @@ where
                     kind: crate::model::hit_test::PriceLineKind::RelativeBase,
                     external_id: None,
                     line: PriceLine {
-                        coordinate: scale.price_to_coordinate(first.value, first.value).value(),
+                        coordinate: scale.price_to_coordinate(first, first).value(),
                         color: common.base_line_color.clone(),
                         width: common.base_line_width,
                         style: common.base_line_style,
@@ -171,10 +175,14 @@ where
                 });
             }
             let last = series.last_value_data(scale, visible.as_ref(), false);
-            let line_value = if common.price_line_source == PriceLineSource::LastBar {
+            let global = if common.price_line_source == PriceLineSource::LastBar {
                 series.last_value_data(scale, visible.as_ref(), true)
             } else {
-                last.clone()
+                None
+            };
+            let line_value = match common.price_line_source {
+                PriceLineSource::LastBar => global.as_ref(),
+                PriceLineSource::LastVisible => last.as_ref(),
             };
             if common.price_line_visible
                 && let Some(value) = line_value
@@ -186,7 +194,7 @@ where
                     line: PriceLine {
                         coordinate: value.coordinate,
                         color: if common.price_line_color.is_empty() {
-                            value.color
+                            value.color.clone()
                         } else {
                             common.price_line_color.clone()
                         },
@@ -201,7 +209,7 @@ where
                 _ => state.default_visible_price_scale().map(|s| s.id()),
             };
             let mut labels = vec![];
-            if let Some(value) = last {
+            if let Some(value) = last.or(global) {
                 let both = common.series_last_value_mode
                     == Some(PriceAxisLastValueMode::LastPriceAndPercentageValue);
                 let axis_text = if !common.last_value_visible {
@@ -251,9 +259,7 @@ where
                 }
             }
             for (line_id, options) in series.price_lines() {
-                let y = scale
-                    .price_to_coordinate(options.price, first.value)
-                    .value();
+                let y = scale.price_to_coordinate(options.price, first).value();
                 if !y.is_finite() {
                     continue;
                 }
@@ -286,7 +292,7 @@ where
                         additional_padding: 0.,
                         axis: FloatingAxisLabel {
                             coordinate: y,
-                            text: scale.format_price(options.price, first.value),
+                            text: scale.format_price(options.price, first),
                             background: colors.background,
                             color: if options.axis_label_text_color.is_empty() {
                                 colors.foreground

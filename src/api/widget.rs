@@ -435,6 +435,20 @@ impl<Message> canvas::Program<Message> for ChartProgram<'_, Message> {
                 )),
                 _ => local,
             };
+            if self.enabled
+                && self.mouse_options.wheel_zoom
+                && let Some(action) = state
+                    .time_input
+                    .wheel_zoom(event, local, self.axis_layouts())
+            {
+                state.click = None;
+                state.click_sequence.cancel();
+                state.touch_input.cancel_tap_pair();
+                return Some(
+                    self.publish_pointer(ChartMessage::Interaction(action), source_event)
+                        .and_capture(),
+                );
+            }
             state.time_input.options = crate::ui::time_axis_input::AxisGestureOptions {
                 drag: self.axis_options.time_drag,
                 reset: self.axis_options.time_reset,

@@ -162,18 +162,21 @@ impl<I, O, D, M> SeriesProjection<O> for CustomSeries<I, O, D, M> {
         if scale.is_empty() {
             return None;
         }
-        let range = range?;
-        let first = self.first_value(Some(range))?;
         let at = if global {
             self.data.len().checked_sub(1)?
         } else {
+            let range = range?;
             self.data
                 .partition_point(|row| row.base.index <= range.right())
                 .checked_sub(1)?
         };
         let row = &self.data[at];
         let price = row.base.value[3];
-        let coordinate = scale.price_to_coordinate(price, first.value).value();
+        let first = self
+            .first_value(range)
+            .map(|first| first.value)
+            .or_else(|| (global && scale.is_absolute()).then_some(price))?;
+        let coordinate = scale.price_to_coordinate(price, first).value();
         if !coordinate.is_finite() {
             return None;
         }
@@ -185,9 +188,9 @@ impl<I, O, D, M> SeriesProjection<O> for CustomSeries<I, O, D, M> {
                 .color
                 .clone()
                 .unwrap_or_else(|| self.options.style.color.clone()),
-            text: scale.format_price(price, first.value),
+            text: scale.format_price(price, first),
             absolute: scale.format_price_absolute(price),
-            percentage: scale.format_price_percentage(price, first.value),
+            percentage: scale.format_price_percentage(price, first),
         })
     }
     fn pane_data_generation(&self) -> u64 {

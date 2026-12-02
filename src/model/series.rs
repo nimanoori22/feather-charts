@@ -568,18 +568,19 @@ where
         if scale.is_empty() {
             return None;
         }
-        let visible = visible?;
-        let first = self.first_value(Some(visible))?;
         let row = if global {
             self.data.last()?
         } else {
             self.data
-                .search(visible.right(), MismatchDirection::NearestLeft)?
+                .search(visible?.right(), MismatchDirection::NearestLeft)?
         };
-        let value = PlotRowLike::values(row);
-        let price = value[3];
+        let price = PlotRowLike::values(row)[3];
+        let first = self
+            .first_value(visible)
+            .map(|first| first.value)
+            .or_else(|| (global && scale.is_absolute()).then_some(price))?;
         let color = self.bar_color(row)?.to_owned();
-        let coordinate = scale.price_to_coordinate(price, first.value).value();
+        let coordinate = scale.price_to_coordinate(price, first).value();
         if !coordinate.is_finite() {
             return None;
         }
@@ -588,9 +589,9 @@ where
             index: PlotRowLike::index(row),
             coordinate,
             color,
-            text: scale.format_price(price, first.value),
+            text: scale.format_price(price, first),
             absolute: scale.format_price_absolute(price),
-            percentage: scale.format_price_percentage(price, first.value),
+            percentage: scale.format_price_percentage(price, first),
         })
     }
     pub fn bars(&self) -> &PlotList<SeriesPlotRow<I, O, (), M>> {
@@ -844,6 +845,9 @@ where
     }
     fn first_value(&self) -> Option<FirstValue> {
         self.series.first_value(self.visible)
+    }
+    fn has_data(&self) -> bool {
+        self.series.bars().last().is_some()
     }
     fn format_price(&self, price: f64) -> String {
         self.series.format_price(price)
@@ -1160,6 +1164,9 @@ where
     fn first_value(&self) -> Option<FirstValue> {
         let visible = self.visible.get();
         self.series.borrow().first_value(visible.as_ref())
+    }
+    fn has_data(&self) -> bool {
+        !self.series.borrow().data.is_empty()
     }
     fn format_price(&self, price: f64) -> String {
         self.series.borrow().format_price(price)
