@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## feather-charts 0.3.0 — 2026-12-02
+
+### Added
 
 - Add opt-in fixed-interval UTC coordinates and atomic historical batch edits
   for built-in series. Cached data can be inserted or removed without changing
